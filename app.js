@@ -1003,6 +1003,11 @@ function expenseForm(book) {
   const tags = C.collectTags(book.expenses).slice(0, 16);
   const accounts = [...new Set([...C.ACCOUNT_SUGGESTIONS, ...book.expenses.map(e => e.account).filter(Boolean)])];
   const fxHidden = !d.currency || d.currency === base;
+  const adding = !state.editingId;
+  const categoryFields = `<div class="label">Category</div>
+      <div class="chips" id="category-chips">${categories.map(c => `<button type="button" data-act="cat" data-value="${esc(c.name)}" class="${c.name === d.category ? 'on' : ''}">${esc(c.emoji || '✨')} ${esc(c.name)}</button>`).join('')}
+        <button type="button" data-act="show-new-cat" data-target="expense">+ New category</button></div>
+      ${newCategoryBox('expense')}`;
   return sheetWrap(state.editingId ? 'Edit expense' : 'Add expense', `<form id="expense-form" data-type="${esc(d.type || 'shared')}" data-owner="${esc(d.owner || 'A')}" data-paid="${esc(d.paid || 'A')}" data-split="${esc(d.split || 'equal')}" data-custom="${esc(d.custom || 'percent')}" data-category="${esc(d.category || '')}">
       <div class="amount">
         <input name="amount" inputmode="decimal" placeholder="0.00" value="${esc(d.amount)}" aria-label="Amount" required autofocus>
@@ -1012,12 +1017,11 @@ function expenseForm(book) {
         <label class="field"><span>Rate to ${esc(base)}</span><input name="fx" inputmode="decimal" value="${esc(d.fx)}" placeholder="1.00"></label>
         <p class="fine" data-fx-status>One ${esc(d.currency || '')} equals this many ${esc(base)}.</p>
       </div>
+      ${adding ? categoryFields : ''}
       <label class="field"><span>Description</span><input name="description" value="${esc(d.description)}" required placeholder="What was it?"></label>
+      ${adding ? descriptionSuggestionHTML(book.expenses, d.category, d.description) : ''}
       <label class="field"><span>Date</span><input name="date" type="date" value="${esc(d.date || C.todayISO())}" required></label>
-      <div class="label">Category</div>
-      <div class="chips">${categories.map(c => `<button type="button" data-act="cat" data-value="${esc(c.name)}" class="${c.name === d.category ? 'on' : ''}">${esc(c.emoji || '✨')} ${esc(c.name)}</button>`).join('')}
-        <button type="button" data-act="show-new-cat" data-target="expense">+ New category</button></div>
-      ${newCategoryBox('expense')}
+      ${adding ? '' : categoryFields}
       <label class="field"><span>Tags</span><input name="tags" value="${esc(d.tags)}" placeholder="weekly, kids" list="taglist" autocomplete="off"></label>
       <datalist id="taglist">${C.collectTags(book.expenses).map(t => `<option value="${esc(t)}"></option>`).join('')}</datalist>
       ${tags.length ? `<div class="chips">${tags.map(t => `<button type="button" class="tagchip" data-act="add-tag" data-value="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : ''}
@@ -1090,6 +1094,26 @@ function namesForm(book) {
     <label class="field"><span>Base currency</span><select name="currency">${C.CURRENCIES.map(c => `<option ${c === baseOf(book) ? 'selected' : ''}>${c}</option>`).join('')}</select></label>
     <button class="primary" type="submit">Save</button>
   </form>`);
+}
+
+function descriptionSuggestionHTML(expenses, category, prefix) {
+  const items = C.descriptionSuggestions(expenses, category, 8, prefix);
+  if (!items.length) return '';
+  return `<div class="chips" id="desc-suggestions" role="group" aria-label="Description suggestions">${items.map(text => `<button type="button" data-act="use-desc" data-value="${esc(text)}">${esc(text)}</button>`).join('')}</div>`;
+}
+
+function refreshDescSuggestions(form) {
+  if (!form || state.editingId) return;
+  const book = shown();
+  const html = descriptionSuggestionHTML(book && book.expenses, form.dataset.category, form.description.value);
+  const existing = form.querySelector('#desc-suggestions');
+  if (!html) { if (existing) existing.remove(); return; }
+  if (existing) existing.outerHTML = html;
+  else {
+    const field = form.querySelector('[name="description"]');
+    const label = field && field.closest('.field');
+    if (label) label.insertAdjacentHTML('afterend', html);
+  }
 }
 
 function categoryOptions(book, selected) {
@@ -1523,7 +1547,7 @@ async function createInlineCategory(target, box) {
   state.data.categories.push(cat);
   if (target === 'expense') {
     const form = document.getElementById('expense-form');
-    const chips = form && form.querySelector('.chips');
+    const chips = form && form.querySelector('#category-chips');
     if (chips) {
       const button = document.createElement('button');
       button.type = 'button';
@@ -1535,6 +1559,7 @@ async function createInlineCategory(target, box) {
       chips.insertBefore(button, chips.querySelector('[data-act="show-new-cat"]'));
       form.dataset.category = cat.name;
       readDraft(form);
+      refreshDescSuggestions(form);
     }
   } else {
     const sel = document.querySelector(`select[data-cat-select="${target}"]`);
@@ -2258,6 +2283,16 @@ document.body.addEventListener('click', event => {
     form.dataset.category = el.dataset.value;
     form.querySelectorAll('[data-act="cat"]').forEach(button => button.classList.toggle('on', button === el));
     readDraft(form);
+    if (form.id === 'expense-form') refreshDescSuggestions(form);
+    return;
+  }
+  if (act === 'use-desc') {
+    const form = el.closest('#expense-form');
+    if (!form || state.editingId) return;
+    form.description.value = el.dataset.value || '';
+    readDraft(form);
+    refreshDescSuggestions(form);
+    form.description.focus();
     return;
   }
   if (act === 'add-tag') {
@@ -2345,7 +2380,11 @@ document.body.addEventListener('focusin', event => {
 document.body.addEventListener('input', event => {
   if (event.target.id === 'q') { state.filters.q = event.target.value; paintList(); return; }
   const form = event.target.closest('#expense-form');
-  if (form) { readDraft(form); updateSplitPreview(form); }
+  if (form) {
+    readDraft(form);
+    updateSplitPreview(form);
+    if (!state.editingId && event.target.name === 'description') refreshDescSuggestions(form);
+  }
 });
 
 document.body.addEventListener('change', event => {

@@ -544,6 +544,40 @@ export function collectTags(expenses) {
   return [...set].sort((a, b) => a.localeCompare(b));
 }
 
+/**
+ * Description chips for one category. Most-used first; equal counts use the latest
+ * updated_at, then created_at, then date. Case-insensitive duplicates keep the newest spelling.
+ */
+export function descriptionSuggestions(expenses, category, limit = 8, prefix = '') {
+  const cap = Math.min(24, Math.max(0, Number(limit) || 0));
+  const wanted = String(category || '').trim().toLowerCase();
+  const lead = String(prefix || '').trim().toLowerCase();
+  if (!wanted || !cap) return [];
+  const groups = new Map();
+  for (const expense of expenses || []) {
+    if (!expense || expense.deleted) continue;
+    if (String(expense.category || '').trim().toLowerCase() !== wanted) continue;
+    const raw = String(expense.description || '').trim();
+    if (!raw) continue;
+    const key = raw.toLowerCase();
+    if (lead && !key.startsWith(lead)) continue;
+    const stamp = String(expense.updated_at || expense.created_at || expense.date || '');
+    const prev = groups.get(key);
+    if (!prev) groups.set(key, { display: raw, count: 1, latest: stamp });
+    else {
+      prev.count += 1;
+      if (stamp >= prev.latest) {
+        prev.latest = stamp;
+        prev.display = raw;
+      }
+    }
+  }
+  return [...groups.values()]
+    .sort((a, b) => b.count - a.count || b.latest.localeCompare(a.latest) || a.display.localeCompare(b.display))
+    .slice(0, cap)
+    .map(item => item.display);
+}
+
 export function categoryKind(categories, name) {
   const found = (categories || []).find(c => c.name === name);
   return found && found.kind === 'income' ? 'income' : 'expense';
