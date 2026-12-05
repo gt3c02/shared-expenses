@@ -32,12 +32,17 @@ export const TABS = [
   {
     key: 'categories',
     name: 'Categories',
-    headers: ['name', 'emoji', 'kind']
+    headers: ['name', 'emoji', 'kind', 'archived']
   },
   {
     key: 'settings',
     name: 'Settings',
     headers: ['key', 'value']
+  },
+  {
+    key: 'pending',
+    name: 'Pending',
+    headers: ['row_id', 'import_id', 'uploaded_by', 'account', 'date', 'description', 'amount', 'currency', 'direction', 'suggested_category', 'suggested_payer', 'suggested_split', 'confidence', 'ai_note', 'status']
   }
 ];
 
@@ -45,13 +50,15 @@ const NUM_FIELDS = {
   expenses: new Set(['amount', 'fx_rate_to_base', 'amount_base', 'share_a', 'share_b']),
   settlements: new Set(['amount', 'amount_base']),
   recurring: new Set(['amount', 'share_a_pct', 'day']),
-  budgets: new Set(['amount_base'])
+  budgets: new Set(['amount_base']),
+  pending: new Set(['amount'])
 };
 
 const BOOL_FIELDS = {
   expenses: new Set(['deleted']),
   settlements: new Set(['deleted']),
-  recurring: new Set(['active'])
+  recurring: new Set(['active']),
+  categories: new Set(['archived'])
 };
 
 export const SEED_CATEGORIES = [
@@ -348,7 +355,28 @@ function coerce(raw, key) {
   }
   if (key === 'categories') {
     const kind = String(raw.kind || '').trim().toLowerCase() === 'income' ? 'income' : 'expense';
-    return { name: str(raw.name), emoji: str(raw.emoji), kind };
+    return { name: str(raw.name), emoji: str(raw.emoji), kind, archived: parseBool(raw.archived) };
+  }
+  if (key === 'pending') {
+    const directionRaw = String(raw.direction || '').trim().toLowerCase();
+    const direction = directionRaw === 'credit' || directionRaw === 'debit' ? directionRaw : directionRaw;
+    return {
+      row_id: str(raw.row_id),
+      import_id: str(raw.import_id),
+      uploaded_by: str(raw.uploaded_by),
+      account: str(raw.account),
+      date: parseDate(raw.date),
+      description: str(raw.description),
+      amount: parseNum(raw.amount),
+      currency: (str(raw.currency) || 'GBP').toUpperCase(),
+      direction,
+      suggested_category: str(raw.suggested_category),
+      suggested_payer: str(raw.suggested_payer),
+      suggested_split: str(raw.suggested_split).toLowerCase(),
+      confidence: str(raw.confidence).toLowerCase(),
+      ai_note: raw.ai_note === null || raw.ai_note === undefined ? '' : String(raw.ai_note).trim(),
+      status: str(raw.status).toLowerCase()
+    };
   }
   return { key: str(raw.key), value: raw.value === null || raw.value === undefined ? '' : String(raw.value) };
 }
@@ -399,6 +427,7 @@ export function parseTab(values, key) {
     const obj = rowToObject(row, header, key);
     obj._row = i + 1;
     if ((key === 'expenses' || key === 'settlements' || key === 'recurring' || key === 'budgets') && !obj.id) continue;
+    if (key === 'pending' && !obj.row_id) continue;
     if (key === 'settings' && !obj.key) continue;
     if (key === 'categories' && !obj.name) continue;
     out.push(obj);
@@ -430,7 +459,8 @@ export function parseWorkbook(byName) {
     recurring: parseTab(get('Recurring'), 'recurring'),
     budgets: parseTab(get('Budgets'), 'budgets'),
     categories: parseTab(get('Categories'), 'categories'),
-    settings: settingsFromRows(parseTab(get('Settings'), 'settings'))
+    settings: settingsFromRows(parseTab(get('Settings'), 'settings')),
+    pending: parseTab(get('Pending'), 'pending')
   };
 }
 
@@ -517,6 +547,51 @@ export function collectTags(expenses) {
 export function categoryKind(categories, name) {
   const found = (categories || []).find(c => c.name === name);
   return found && found.kind === 'income' ? 'income' : 'expense';
+}
+
+/** Blank names fail. A match that differs only by case is a duplicate, except when renaming that same category. */
+export function validateCategoryName(categories, name, exceptName) {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return { ok: false, error: 'Enter a category name.' };
+  const key = trimmed.toLowerCase();
+  const except = String(exceptName || '').trim().toLowerCase();
+  const taken = (categories || []).some(cat => String(cat.name || '').trim().toLowerCase() === key && String(cat.name || '').trim().toLowerCase() !== except);
+  if (taken) return { ok: false, error: 'That category already exists.' };
+  return { ok: true, name: trimmed };
+}
+
+/** Pickers hide archived categories. The one currently selected stays visible so an old expense can still be edited. */
+export function visibleCategories(categories, selected) {
+  const selectedKey = String(selected || '').trim().toLowerCase();
+  return (categories || []).filter(cat => {
+    if (!cat || !cat.name) return false;
+    if (!cat.archived) return true;
+    return selectedKey && String(cat.name).trim().toLowerCase() === selectedKey;
+  });
+}
+
+/**
+ * Rename keeps the category row and rewrites the name on expenses, budgets, recurring rules, and pending suggestions.
+ * Categories are keyed by name, so those rows must change with it.
+ */
+export function applyCategoryRename(book, oldName, newName, emoji) {
+  const check = validateCategoryName(book.categories, newName, oldName);
+  if (!check.ok) return check;
+  const name = check.name;
+  const icon = emoji === undefined || emoji === null ? null : String(emoji).trim();
+  return {
+    ok: true,
+    name,
+    categories: (book.categories || []).map(cat => cat.name === oldName ? { ...cat, name, emoji: icon || cat.emoji || '✨' } : { ...cat }),
+    expenses: (book.expenses || []).map(row => row.category === oldName ? { ...row, category: name } : { ...row }),
+    budgets: (book.budgets || []).map(row => row.category === oldName ? { ...row, category: name } : { ...row }),
+    recurring: (book.recurring || []).map(row => row.category === oldName ? { ...row, category: name } : { ...row }),
+    pending: (book.pending || []).map(row => row.suggested_category === oldName ? { ...row, suggested_category: name } : { ...row }),
+    changed: (book.expenses || []).filter(row => row.category === oldName).length
+      + (book.budgets || []).filter(row => row.category === oldName).length
+      + (book.recurring || []).filter(row => row.category === oldName).length
+      + (book.pending || []).filter(row => row.suggested_category === oldName).length
+  };
 }
 
 export function monthInsights(expenses, categories, month) {
@@ -898,6 +973,7 @@ export function applyOutbox(data, outbox) {
     recurring: (data.recurring || []).map(e => ({ ...e })),
     budgets: (data.budgets || []).map(e => ({ ...e })),
     categories: (data.categories || []).map(e => ({ ...e })),
+    pending: (data.pending || []).map(e => ({ ...e })),
     settings: { ...data.settings, _extra: (data.settings && data.settings._extra || []).map(e => ({ ...e })) }
   };
   for (const op of outbox || []) {
