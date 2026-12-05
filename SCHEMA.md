@@ -28,6 +28,8 @@ HEADER categories: name, emoji, kind
 
 HEADER settings: key, value
 
+HEADER pending: row_id, import_id, uploaded_by, account, date, description, amount, currency, direction, suggested_category, suggested_payer, suggested_split, confidence, ai_note, status
+
 ## Expenses
 
 One row per expense or income item.
@@ -52,7 +54,7 @@ One row per expense or income item.
 | share_b | Person B's share in **base currency**. |
 | account | Account the money left, for example `Nationwide`, `Chase`, `HSBC CC`, `Zilch`, `Amex`, `Cash`. |
 | source | `manual`, `statement`, or `recurring`. |
-| source_ref | Dedupe key. For a statement line, use the statement's own line id. For a generated bill, the app writes `recurring_id:YYYY-MM-DD`. Do not append a second row with the same `source_ref`. |
+| source_ref | Dedupe key. For a statement line the app writes `stmt:` plus 8 hex characters: FNV-1a of `account|YYYY-MM-DD|signedAmount|description`. Signed amount is pennies as a number with debit positive and credit negative, description is trimmed and lowercased with spaces collapsed, account is trimmed and lowercased. For a generated bill, the app writes `recurring_id:YYYY-MM-DD`. Do not append a second row with the same `source_ref`. |
 | recurring_id | Id of the Recurring rule, or blank. |
 | notes | Free text. |
 | created_by | Display name of the person who added the row. |
@@ -138,8 +140,37 @@ Two columns, one setting per row.
 | name_b | Display name for person B. |
 | base_currency | ISO code. Default `GBP`. Every `amount_base` is in this currency. |
 | schema_version | `1` |
+| accounts | Optional comma-separated statement accounts. When this key is missing, the import screen uses Nationwide, Chase, HSBC credit card, Zilch, Amex, Other. |
 
 Extra keys may be added later. The app keeps keys it does not recognise.
+
+## Pending
+
+Rows waiting for an external assistant to classify a statement line, then for a person to confirm them. The statement file itself is never stored.
+
+Columns, in order. A is `row_id` and O is `status`.
+
+| Column | Letter | Meaning |
+| --- | --- | --- |
+| row_id | A | Unique id, `import_id` + `-` + the line index in that import. |
+| import_id | B | Random id shared by every line from one upload. |
+| uploaded_by | C | Display name of the person who imported the statement. |
+| account | D | Account name chosen for the file. |
+| date | E | `YYYY-MM-DD`. |
+| description | F | Statement narrative. |
+| amount | G | Positive number. Sign is not stored here. |
+| currency | H | ISO code, usually `GBP`. |
+| direction | I | `debit` (money out) or `credit` (money in). |
+| suggested_category | J | Filled by the assistant. Blank while `status` is `new`. |
+| suggested_payer | K | Display name of who paid. Blank while `new`. |
+| suggested_split | L | `50/50`, `personal`, or `skip`. Blank while `new`. |
+| confidence | M | `high`, `low`, or `unknown`. Blank while `new`. |
+| ai_note | N | Short note from the assistant. Blank while `new`. |
+| status | O | `new` when appended, then `classified` or `error`. |
+
+The app appends one row per extracted line and leaves J through N blank, with `status` `new`. It does not update columns J through O while `status` is `new`, so it does not race the assistant. The assistant writes J through N and sets `status` to `classified` or `error`.
+
+Confirm appends an Expenses row (`source` `statement`, `source_ref` as above) and deletes the Pending row. Skip deletes the Pending row and does not write an expense. An `error` row may be set back to `new` (J through N cleared) so the assistant can try again.
 
 ## Balance
 

@@ -21,6 +21,8 @@ Add the site to your iPhone home screen from Safari (Share → Add to Home Scree
 
 Export the filtered expense list as CSV from the filters on the Expenses tab.
 
+**Import statement** on the Expenses screen reads a CSV, PDF, or photo (including an iPhone HEIC screenshot) in the browser. The file is not saved. You check the extracted lines, then the app appends them to the Pending tab for an external assistant to classify. Come back to **Pending review** to confirm, edit, or skip each line. High-confidence lines can be confirmed together. Confirm writes a normal expense and removes the pending row.
+
 The sheet layout is specified in [SCHEMA.md](SCHEMA.md) so another tool can append rows with the Sheets API.
 
 ## Sign-in

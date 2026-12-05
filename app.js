@@ -3,9 +3,17 @@
  * Sheet ids, tokens, and email addresses stay in localStorage.
  */
 import * as C from './core.js';
+import * as S from './statement.js';
 
 const CLIENT_ID = '941128245277-h2mc6ae7cpe0ese9s7j3cgpsgmnt996b.apps.googleusercontent.com';
 const SCOPES = 'https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file openid email';
+const PDFJS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+const PDFJS_SRI = 'sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e';
+const PDFJS_WORKER = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+const TESS_URL = 'https://cdnjs.cloudflare.com/ajax/libs/tesseract.js/5.1.0/tesseract.min.js';
+const TESS_SRI = 'sha384-1zP4ZOtlk2FXAOiUArpMuWf7INJJKe/ROfYFAVSeUa11DEfXdKWGiPI3dVma2Gt0';
+const HEIC_URL = 'https://cdn.jsdelivr.net/npm/heic2any@0.0.4/dist/heic2any.min.js';
+const HEIC_SRI = 'sha384-OTofQ0MEeiSgh62havBcemCIK0gqj809wX6UA0uPISNMRnR6NZyCdGzX3SbLrgwL';
 const SHEETS = 'https://sheets.googleapis.com/v4/spreadsheets';
 const DRIVE = 'https://www.googleapis.com/drive/v3';
 const USERINFO = 'https://www.googleapis.com/oauth2/v3/userinfo';
@@ -322,7 +330,7 @@ async function createSpreadsheet(setup) {
     const rows = [tab.headers];
     if (tab.key === 'categories') C.SEED_CATEGORIES.forEach(c => rows.push([c.name, c.emoji, c.kind]));
     if (tab.key === 'settings') {
-      rows.push(['name_a', setup.nameA], ['name_b', setup.nameB], ['base_currency', setup.currency], ['schema_version', String(C.SCHEMA_VERSION)]);
+      rows.push(['name_a', setup.nameA], ['name_b', setup.nameB], ['base_currency', setup.currency], ['schema_version', String(C.SCHEMA_VERSION)], ['accounts', S.formatAccountList(S.DEFAULT_ACCOUNTS)]);
     }
     return { range: a1(tab.name, 'A1'), values: rows };
   });
@@ -614,6 +622,7 @@ function clearLocal() {
 function signOut() {
   if (!confirm('Sign out and forget the sheet on this phone?')) return;
   Auth.signOut();
+  clearInterval(state._poll);
   clearLocal();
   state.data = null;
   state.preview = false;
@@ -658,7 +667,8 @@ function enterPreview() {
       { id: 'b-coffee', month: '*', category: 'Coffee', scope: 'A', amount_base: 20 }
     ],
     categories: C.SEED_CATEGORIES.map(c => ({ ...c })),
-    settings
+    settings,
+    pending: samplePending(today)
   };
   C.generateRecurring(data.recurring, data.expenses, today, { baseCurrency: 'GBP', createdBy: 'Alex' }).expenses.forEach(row => data.expenses.push(row));
   state.preview = true;
@@ -833,7 +843,14 @@ function expensesHTML(book) {
   const categories = book.categories.map(c => c.name);
   const tags = C.collectTags(book.expenses);
   const accounts = [...new Set([...C.ACCOUNT_SUGGESTIONS, ...book.expenses.map(e => e.account).filter(Boolean)])].sort();
-  return `<label class="field"><span class="visually-hidden"></span><input id="q" type="search" placeholder="Search description, shop, notes" value="${esc(f.q)}" autocomplete="off"></label>
+  const classified = S.reviewBadgeCount(book.pending);
+  const problems = (book.pending || []).filter(row => row.status === 'error').length;
+  const reviewLabel = classified ? `Pending review (${classified})` : (problems ? `Needs attention (${problems})` : '');
+  return `<div class="badge-row">
+      <button class="btn" type="button" data-act="import-statement">Import statement</button>
+      ${reviewLabel ? `<button class="btn" type="button" data-act="review-pending">${esc(reviewLabel)}</button>` : ''}
+    </div>
+    <label class="field"><span class="visually-hidden"></span><input id="q" type="search" placeholder="Search description, shop, notes" value="${esc(f.q)}" autocomplete="off"></label>
     <details ${f.month || f.category || f.tag || f.person || f.type || f.account ? 'open' : ''}>
       <summary>Filters</summary>
       <div class="filters">
@@ -937,6 +954,7 @@ function settingsHTML(book) {
       <p class="fine">Base currency ${esc(baseOf(book))}. Changing it does not recalculate older rows.</p>
       <div class="stack">
         <button class="btn" data-act="edit-names">Names and currency</button>
+        <button class="btn" data-act="edit-accounts">Statement accounts</button>
         <button class="btn" data-act="categories">Categories</button>
         <button class="btn" data-act="recurring">Recurring bills</button>
         <button class="btn" data-act="go-insights">Budgets and insights</button>
@@ -965,6 +983,10 @@ function panelHTML(book) {
   if (state.panel === 'categories') return categoriesPanel(book);
   if (state.panel === 'recurring') return recurringPanel(book);
   if (state.panel === 'budget') return budgetForm(book);
+  if (state.panel === 'import') return importPanel(book);
+  if (state.panel === 'statement-wait') return waitPanel(book);
+  if (state.panel === 'statement-review') return reviewPanel(book);
+  if (state.panel === 'accounts') return accountsPanel(book);
   return '';
 }
 
@@ -1669,6 +1691,449 @@ function onJoin(form) {
   refresh(false);
 }
 
+function samplePending(today) {
+  return [
+    { row_id: 'sample-1', import_id: 'sample', uploaded_by: 'Alex', account: 'Nationwide', date: today, description: 'TESCO STORES', amount: 42.18, currency: 'GBP', direction: 'debit', suggested_category: 'Groceries', suggested_payer: 'Alex', suggested_split: '50/50', confidence: 'high', ai_note: 'Supermarket shop.', status: 'classified' },
+    { row_id: 'sample-2', import_id: 'sample', uploaded_by: 'Alex', account: 'Nationwide', date: C.addDays(today, -1), description: 'CARD PAYMENT 9821', amount: 18.2, currency: 'GBP', direction: 'debit', suggested_category: '', suggested_payer: '', suggested_split: '', confidence: 'low', ai_note: 'The description is only a card payment.', status: 'classified' },
+    { row_id: 'sample-3', import_id: 'sample', uploaded_by: 'Sam', account: 'Amex', date: C.addDays(today, -3), description: 'COFFEE SHOP', amount: 3.4, currency: 'GBP', direction: 'debit', suggested_category: 'Coffee', suggested_payer: 'Sam', suggested_split: 'personal', confidence: 'high', ai_note: 'Cafe.', status: 'classified' },
+    { row_id: 'sample-4', import_id: 'sample', uploaded_by: 'Alex', account: 'Chase', date: C.addDays(today, -4), description: 'UNREADABLE', amount: 9, currency: 'GBP', direction: 'debit', suggested_category: '', suggested_payer: '', suggested_split: '', confidence: 'unknown', ai_note: 'Could not classify this line.', status: 'error' }
+  ];
+}
+
+function pendingSignature(rows) {
+  return (rows || []).map(row => [row.row_id, row.status, row.suggested_category, row.suggested_split, row.confidence, row.ai_note].join(':')).join('|');
+}
+
+function startPendingPoll() {
+  clearInterval(state._poll);
+  state._poll = setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    if (state.preview || state.screen !== 'app' || !Auth.saved() || !sheetId()) return;
+    refreshPending();
+  }, 20000);
+}
+
+async function refreshPending() {
+  if (state.preview || !state.data || !sheetId() || !Auth.saved()) return;
+  try {
+    const values = await readTab(sheetId(), 'Pending');
+    const next = C.parseTab(values, 'pending');
+    const same = pendingSignature(next) === pendingSignature(state.data.pending);
+    state.data.pending = next;
+    if (same) return;
+    if (state.panel && !['statement-wait', 'statement-review', 'import'].includes(state.panel)) return;
+    render();
+  } catch (err) {
+    if (err.needAuth) { state.needAuth = true; if (!state.panel) render(); }
+  }
+}
+
+const scriptLoads = new Map();
+function loadScript(url, integrity) {
+  if (scriptLoads.has(url)) return scriptLoads.get(url);
+  const pending = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = url;
+    script.async = true;
+    script.crossOrigin = 'anonymous';
+    if (integrity) script.integrity = integrity;
+    script.onload = () => resolve();
+    script.onerror = () => { scriptLoads.delete(url); reject(new Error('Could not load a parser library. Check your connection.')); };
+    document.head.appendChild(script);
+  });
+  scriptLoads.set(url, pending);
+  return pending;
+}
+
+function pdfItemsToText(items) {
+  const rows = [];
+  for (const item of items || []) {
+    const y = item.transform ? item.transform[5] : 0;
+    const x = item.transform ? item.transform[4] : 0;
+    let row = rows.find(candidate => Math.abs(candidate.y - y) < 2);
+    if (!row) { row = { y, parts: [] }; rows.push(row); }
+    row.parts.push({ x, str: item.str || '' });
+  }
+  rows.sort((a, b) => b.y - a.y);
+  return rows.map(row => row.parts.sort((a, b) => a.x - b.x).map(part => part.str).join(' ').replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n');
+}
+
+async function extractStatementText(file) {
+  const name = String(file.name || '').toLowerCase();
+  const type = file.type || '';
+  if (name.endsWith('.csv') || type === 'text/csv' || type === 'application/vnd.ms-excel') {
+    return { kind: 'csv', text: await file.text() };
+  }
+  if (name.endsWith('.pdf') || type === 'application/pdf') {
+    await loadScript(PDFJS_URL, PDFJS_SRI);
+    const pdfjs = globalThis.pdfjsLib;
+    if (!pdfjs) throw new Error('PDF support did not load.');
+    pdfjs.GlobalWorkerOptions.workerSrc = PDFJS_WORKER;
+    const data = new Uint8Array(await file.arrayBuffer());
+    const doc = await pdfjs.getDocument({ data }).promise;
+    const pages = [];
+    for (let i = 1; i <= doc.numPages; i++) {
+      const page = await doc.getPage(i);
+      const content = await page.getTextContent();
+      pages.push(pdfItemsToText(content.items));
+    }
+    return { kind: 'text', text: pages.join('\n') };
+  }
+  let blob = file;
+  if (name.endsWith('.heic') || name.endsWith('.heif') || type === 'image/heic' || type === 'image/heif') {
+    await loadScript(HEIC_URL, HEIC_SRI);
+    if (!globalThis.heic2any) throw new Error('This phone could not read the HEIC photo.');
+    const converted = await globalThis.heic2any({ blob: file, toType: 'image/jpeg', quality: 0.9 });
+    blob = Array.isArray(converted) ? converted[0] : converted;
+  }
+  await loadScript(TESS_URL, TESS_SRI);
+  if (!globalThis.Tesseract) throw new Error('Text recognition did not load.');
+  const worker = await globalThis.Tesseract.createWorker('eng');
+  try {
+    const result = await worker.recognize(blob);
+    return { kind: 'text', text: (result && result.data && result.data.text) || '' };
+  } finally {
+    await worker.terminate();
+    blob = null;
+  }
+}
+
+function openImport() {
+  state.panel = 'import';
+  state.importLines = null;
+  state.importSkipped = [];
+  state.importStatus = '';
+  state.importAccount = S.accountChoices(state.data.settings)[0] || '';
+  render();
+}
+
+async function handleStatementFile(file) {
+  if (!file || !state.data) return;
+  state.importStatus = 'Reading the statement…';
+  state.importLines = null;
+  render();
+  try {
+    const extracted = await extractStatementText(file);
+    const parsed = extracted.kind === 'csv' ? S.parseCsv(extracted.text) : S.parseStatementText(extracted.text);
+    const prepared = S.dedupeTransactions(parsed, state.data.expenses, state.data.pending, state.importAccount);
+    state.importLines = prepared.accepted;
+    state.importSkipped = prepared.skipped;
+    state.importStatus = parsed.length ? '' : (!String(extracted.text || '').trim()
+      ? 'No text found in that file. If the PDF is a scan or photo, import the image itself.'
+      : 'No transactions found. Try a CSV, or a clearer photo of the statement.');
+  } catch (err) {
+    state.importStatus = err.message || 'Could not read that file.';
+    state.importLines = null;
+  }
+  render();
+}
+
+function collectImportEdits() {
+  if (!state.importLines) return;
+  document.querySelectorAll('[data-line]').forEach(input => {
+    const line = state.importLines[Number(input.dataset.line)];
+    if (!line) return;
+    if (input.name === 'amount') line.amount = input.value;
+    if (input.name === 'description') line.description = input.value;
+  });
+}
+
+async function sendImport() {
+  collectImportEdits();
+  const book = state.data;
+  const lines = (state.importLines || []).filter(line => Number(String(line.amount).replace(/,/g, '')) !== 0);
+  const prepared = S.dedupeTransactions(lines.map(line => ({
+    ...line,
+    amount: Math.abs(Number(String(line.amount).replace(/,/g, ''))),
+    account: state.importAccount
+  })), book.expenses, book.pending, state.importAccount);
+  if (!prepared.accepted.length) { toast(prepared.skipped.length ? 'Those lines are already imported' : 'Nothing to send'); return; }
+  const importId = C.uuid();
+  const table = S.buildPendingRows(prepared.accepted, { importId, uploadedBy: meName(book) });
+  state.importId = importId;
+  state.importLines = null;
+  state.importSkipped = prepared.skipped;
+  if (state.preview) {
+    book.pending = book.pending || [];
+    table.forEach(row => book.pending.push(C.rowToObject(row, C.tabByKey('pending').headers, 'pending')));
+    state.panel = 'statement-wait';
+    render();
+    return;
+  }
+  await appendRows(sheetId(), 'Pending', table);
+  state.panel = 'statement-wait';
+  await refreshPending();
+  render();
+}
+
+function simulateAi() {
+  const id = state.importId;
+  for (const row of state.data.pending || []) {
+    if (row.status !== 'new') continue;
+    if (id && row.import_id !== id) continue;
+    const text = String(row.description || '').toLowerCase();
+    if (/tesco|sainsbury|grocery/.test(text)) Object.assign(row, { suggested_category: 'Groceries', suggested_payer: row.uploaded_by, suggested_split: '50/50', confidence: 'high', ai_note: 'Sample classification only.', status: 'classified' });
+    else if (/coffee|starbucks/.test(text)) Object.assign(row, { suggested_category: 'Coffee', suggested_payer: row.uploaded_by, suggested_split: 'personal', confidence: 'high', ai_note: 'Sample classification only.', status: 'classified' });
+    else if (/payment received|thank you/.test(text)) Object.assign(row, { suggested_category: 'Other', suggested_payer: row.uploaded_by, suggested_split: 'skip', confidence: 'high', ai_note: 'Sample: this looks like money in.', status: 'classified' });
+    else Object.assign(row, { suggested_category: '', suggested_payer: '', suggested_split: '', confidence: 'low', ai_note: 'Sample classification could not tell.', status: 'classified' });
+  }
+  state.panel = 'statement-review';
+  state.reviewIndex = 0;
+  state.reviewEditing = false;
+  state.reviewChoice = null;
+  render();
+}
+
+function openReview() {
+  state.panel = 'statement-review';
+  state.reviewIndex = 0;
+  state.reviewEditing = false;
+  state.reviewChoice = null;
+  render();
+}
+
+function currentReviewRow() {
+  const queue = S.reviewQueue((state.data && state.data.pending) || []);
+  if (!queue.length) return null;
+  const index = Math.min(Math.max(state.reviewIndex || 0, 0), queue.length - 1);
+  state.reviewIndex = index;
+  return queue[index];
+}
+
+function advanceReview() {
+  const queue = S.reviewQueue((state.data && state.data.pending) || []);
+  state.reviewChoice = null;
+  state.reviewEditing = false;
+  if (!queue.length) { state.panel = null; render(); return; }
+  if (state.reviewIndex >= queue.length) state.reviewIndex = queue.length - 1;
+  render();
+}
+
+function readReviewChoice() {
+  const form = document.getElementById('review-edit');
+  if (!form) return state.reviewChoice || {};
+  state.reviewChoice = {
+    category: form.category.value,
+    payer: form.payer.value,
+    split: form.split.value,
+    customBy: form.customBy ? form.customBy.value : 'percent',
+    customValue: form.customValue ? form.customValue.value : '',
+    fxRate: form.fxRate ? form.fxRate.value : ''
+  };
+  return state.reviewChoice;
+}
+
+async function deletePendingIds(rowIds) {
+  const drop = new Set(rowIds);
+  if (state.preview) {
+    state.data.pending = (state.data.pending || []).filter(row => !drop.has(row.row_id));
+    return;
+  }
+  const values = await readTab(sheetId(), 'Pending');
+  const numbers = rowIds.map(id => S.findPendingRow(values, id)).filter(n => n > 1).sort((a, b) => b - a);
+  if (!numbers.length) return;
+  const meta = await api(`${SHEETS}/${sheetId()}?fields=sheets.properties`);
+  const sheet = (meta.sheets || []).find(item => item.properties.title === 'Pending');
+  if (!sheet) throw new Error('The Pending tab is missing.');
+  await api(`${SHEETS}/${sheetId()}:batchUpdate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      requests: numbers.map(n => ({ deleteDimension: { range: { sheetId: sheet.properties.sheetId, dimension: 'ROWS', startIndex: n - 1, endIndex: n } } }))
+    })
+  });
+  state.data.pending = (state.data.pending || []).filter(row => !drop.has(row.row_id));
+}
+
+async function confirmReview(row, choice, quiet) {
+  const book = state.data;
+  const decision = S.expenseFromPending(row, {
+    ...(choice || {}),
+    createdBy: meName(book),
+    payerKey: currentMe() || 'A'
+  }, book.settings, book.categories);
+  if (decision.skip) { await skipReview(row, quiet); return; }
+  if (!decision.ok) {
+    toast(decision.error);
+    state.reviewEditing = true;
+    render();
+    return;
+  }
+  try {
+    if (!state.preview) await persistExpense(decision.expense);
+    else book.expenses.push(decision.expense);
+    await deletePendingIds([row.row_id]);
+    if (!quiet) toast('Saved');
+  } catch (err) {
+    if (err && /already/i.test(err.message || '')) {
+      await deletePendingIds([row.row_id]);
+      toast('Already in the sheet');
+    } else {
+      toast((err && err.message) || 'Could not save');
+      return;
+    }
+  }
+  if (!quiet) advanceReview();
+}
+
+async function skipReview(row, quiet) {
+  await deletePendingIds([row.row_id]);
+  if (!quiet) { toast('Skipped'); advanceReview(); }
+}
+
+async function confirmAllHigh() {
+  const rows = S.highConfidenceRows(state.data.pending || []);
+  if (!rows.length) { toast('No high-confidence rows'); return; }
+  for (const row of rows) await confirmReview(row, {}, true);
+  toast(`Confirmed ${rows.length}`);
+  state.reviewIndex = 0;
+  advanceReview();
+}
+
+async function retryPending(row) {
+  if (!row || row.status !== 'error') return;
+  if (!S.mayUpdatePending(row.status, S.AI_COLUMNS)) return;
+  if (state.preview) {
+    Object.assign(row, { status: 'new', suggested_category: '', suggested_payer: '', suggested_split: '', confidence: '', ai_note: '' });
+    toast('Sent back for classification');
+    advanceReview();
+    return;
+  }
+  const values = await readTab(sheetId(), 'Pending');
+  const rowNumber = S.findPendingRow(values, row.row_id);
+  if (rowNumber < 0) { toast('That row has gone'); return; }
+  const header = values[0];
+  const current = C.rowToObject(values[rowNumber - 1], header, 'pending');
+  if (!S.mayUpdatePending(current.status, S.AI_COLUMNS)) { toast('That row is still being classified'); return; }
+  const merged = C.mergeRow(values[rowNumber - 1], header, {
+    suggested_category: '', suggested_payer: '', suggested_split: '', confidence: '', ai_note: '', status: 'new'
+  }, 'pending');
+  await putRow(sheetId(), 'Pending', rowNumber, merged);
+  toast('Sent back for classification');
+  await refreshPending();
+  advanceReview();
+}
+
+function importPanel(book) {
+  const accounts = S.accountChoices(book.settings);
+  const lines = state.importLines || [];
+  const skipped = state.importSkipped || [];
+  const list = lines.map((line, index) => `<div class="import-line">
+      <input name="description" data-line="${index}" value="${esc(line.description)}" aria-label="Description">
+      <input name="amount" data-line="${index}" inputmode="decimal" value="${esc(line.amount)}" aria-label="Amount">
+      <button type="button" class="linkish" data-act="flip-direction" data-line="${index}">${line.direction === 'credit' ? 'In' : 'Out'}</button>
+      <button type="button" class="linkish" data-act="drop-line" data-line="${index}">Delete</button>
+    </div>`).join('');
+  return sheetWrap('Import statement', `<p class="fine">The file is read on this phone and then discarded. It is not saved to Drive or this browser.</p>
+    <label class="field"><span>Account</span><select id="import-account">${accounts.map(name => `<option ${name === state.importAccount ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>
+    <label class="field"><span>Statement</span><input id="statement-file" type="file" accept=".csv,text/csv,.pdf,application/pdf,.png,.jpg,.jpeg,.heic,.heif,image/*"></label>
+    ${state.importStatus ? `<div class="notice">${esc(state.importStatus)}</div>` : ''}
+    ${lines.length ? `<h3>Here's what I extracted</h3>${list}` : ''}
+    ${skipped.length ? `<p class="fine">${skipped.length} duplicate line${skipped.length === 1 ? '' : 's'} skipped. ${esc(skipped.slice(0, 3).map(row => row.description).join(', '))}</p>` : ''}
+    ${lines.length ? '<button class="primary" type="button" data-act="send-import">Send for classification</button>' : ''}
+    <p class="fine"><button class="linkish" type="button" data-act="edit-accounts">Edit accounts</button></p>`);
+}
+
+function waitPanel(book) {
+  const mine = (book.pending || []).filter(row => state.importId && row.import_id === state.importId);
+  const waiting = mine.filter(row => row.status === 'new').length;
+  const ready = mine.filter(row => row.status === 'classified').length;
+  return sheetWrap('Classifying', `<div class="card">
+      <p>${waiting ? 'AI is classifying, usually a few minutes; you can leave and come back.' : 'Classification is ready.'}</p>
+      <p class="fine">${waiting} still waiting${ready ? `, ${ready} ready to review` : ''}.</p>
+      ${state.preview ? '<button class="btn" type="button" data-act="simulate-ai">Simulate AI reply</button>' : ''}
+      <button class="primary" type="button" data-act="review-pending" style="margin-top:8px">Review what is ready</button>
+    </div>`);
+}
+
+function reviewPanel(book) {
+  const queue = S.reviewQueue(book.pending || []);
+  if (!queue.length) return sheetWrap('Review', '<p>Nothing is waiting for review.</p>');
+  const index = Math.min(state.reviewIndex || 0, queue.length - 1);
+  state.reviewIndex = index;
+  const row = queue[index];
+  const choice = state.reviewChoice || {};
+  const confidence = row.status === 'error' ? 'error' : (row.confidence || 'unknown');
+  const attention = row.status === 'error' || confidence !== 'high' || !row.suggested_category;
+  const payer = choice.payer || row.suggested_payer || row.uploaded_by || meName(book);
+  const split = choice.split || row.suggested_split || '50/50';
+  const category = choice.category || row.suggested_category || '';
+  const names = [C.personName(book.settings, 'A'), C.personName(book.settings, 'B')];
+  const base = baseOf(book);
+  const foreign = row.currency && row.currency !== base;
+  const high = S.highConfidenceRows(book.pending).length;
+  return sheetWrap('Review', `<p class="fine">${index + 1} of ${queue.length}${high ? ` · ${high} high confidence` : ''}</p>
+    <article class="card review-card ${attention ? 'attention' : ''}" data-review-card>
+      <div class="day-head"><strong>${esc(dayLabel(row.date))}</strong><span class="conf ${esc(confidence)}">${esc(confidence)}</span></div>
+      <h3>${esc(row.description)}</h3>
+      <p>${esc(C.formatMoney(row.amount, row.currency || 'GBP'))} ${row.direction === 'credit' ? 'in' : 'out'} · ${esc(row.account)}</p>
+      <p class="fine">Payer ${esc(payer || 'not set')} · ${esc(split || '50/50')}${category ? ` · ${esc(category)}` : ''}</p>
+      ${row.ai_note ? `<p>${esc(row.ai_note)}</p>` : ''}
+      ${attention ? '<p class="fine">This one needs a category before it can be confirmed.</p>' : ''}
+      ${state.reviewEditing || row.status === 'error' && state.reviewEditing ? '' : ''}
+      ${state.reviewEditing ? `<form id="review-edit">
+        <label class="field"><span>Category</span><select name="category"><option value="">Choose</option>${book.categories.map(item => `<option ${item.name === category ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>Payer</span><select name="payer">${names.map(name => `<option ${name === payer ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>
+        <label class="field"><span>Split</span><select name="split">
+          <option value="50/50" ${split === '50/50' ? 'selected' : ''}>50/50</option>
+          <option value="personal" ${split === 'personal' ? 'selected' : ''}>Personal</option>
+          <option value="custom" ${split === 'custom' ? 'selected' : ''}>Custom</option>
+        </select></label>
+        <label class="field"><span>Custom split for ${esc(C.personName(book.settings, 'A'))}</span>
+          <select name="customBy"><option value="percent" ${(choice.customBy || 'percent') === 'percent' ? 'selected' : ''}>Percent</option><option value="amount" ${choice.customBy === 'amount' ? 'selected' : ''}>Amount</option></select>
+          <input name="customValue" inputmode="decimal" value="${esc(choice.customValue || '')}" placeholder="50">
+        </label>
+        ${foreign ? `<label class="field"><span>Rate to ${esc(base)}</span><input name="fxRate" inputmode="decimal" value="${esc(choice.fxRate || '')}"></label>` : ''}
+      </form>` : ''}
+      <div class="row-actions">
+        <button type="button" class="btn" data-act="review-prev">Prev</button>
+        <button type="button" class="btn" data-act="review-next">Next</button>
+      </div>
+      <div class="stack" style="margin-top:8px">
+        ${row.status === 'error' ? '<button class="btn" type="button" data-act="retry-pending">Retry classification</button>' : ''}
+        <button class="btn" type="button" data-act="edit-review">${state.reviewEditing ? 'Hide edit' : 'Edit'}</button>
+        <button class="primary" type="button" data-act="confirm-review">Confirm</button>
+        <button class="danger" type="button" data-act="skip-review">Skip</button>
+        ${high ? `<button class="btn" type="button" data-act="confirm-high">Confirm all high-confidence (${high})</button>` : ''}
+      </div>
+    </article>`);
+}
+
+function accountsPanel(book) {
+  const list = S.accountChoices(book.settings).join('\n');
+  return sheetWrap('Accounts', `<form id="accounts-form">
+    <label class="field"><span>One account per line</span><textarea name="accounts">${esc(list)}</textarea></label>
+    <button class="primary" type="submit">Save accounts</button>
+  </form>`);
+}
+
+async function saveAccounts(form) {
+  const value = S.formatAccountList(String(form.accounts.value || '').split(/\n|,/));
+  if (state.preview) {
+    const extra = state.data.settings._extra || [];
+    const existing = extra.find(item => item.key === 'accounts');
+    if (existing) existing.value = value;
+    else extra.push({ key: 'accounts', value });
+    state.data.settings._extra = extra;
+    state.panel = 'import';
+    render();
+    return;
+  }
+  const values = await readTab(sheetId(), 'Settings');
+  const rows = C.parseTab(values.length ? values : [C.tabByKey('settings').headers], 'settings');
+  const map = new Map(rows.map(row => [row.key, row.value]));
+  map.set('accounts', value);
+  const table = [['key', 'value'], ...[...map.entries()].map(([key, item]) => [key, item])];
+  await api(`${SHEETS}/${sheetId()}/values/${encodeURIComponent(a1('Settings', 'A1:B200'))}:clear`, { method: 'POST' });
+  await api(`${SHEETS}/${sheetId()}/values/${encodeURIComponent(a1('Settings', 'A1'))}?valueInputOption=RAW`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ values: table })
+  });
+  state.panel = null;
+  await refresh(false);
+}
+
 document.body.addEventListener('click', event => {
   const el = event.target.closest('[data-act]');
   if (!el) return;
@@ -1741,6 +2206,31 @@ document.body.addEventListener('click', event => {
   if (act === 'export') { exportCsv(); return; }
   if (act === 'clear-filters') { state.filters = { q: '', month: '', category: '', tag: '', person: '', type: '', account: '' }; render(); return; }
   if (act === 'discard-outbox') { writeOutbox([]); toast('Unsynced changes discarded'); refresh(false); return; }
+  if (act === 'import-statement') { openImport(); return; }
+  if (act === 'review-pending') { openReview(); return; }
+  if (act === 'edit-accounts') { state.panel = 'accounts'; render(); return; }
+  if (act === 'send-import') { sendImport().catch(err => toast(err.message || 'Could not send')); return; }
+  if (act === 'simulate-ai') { simulateAi(); return; }
+  if (act === 'drop-line') {
+    collectImportEdits();
+    state.importLines.splice(Number(el.dataset.line), 1);
+    render();
+    return;
+  }
+  if (act === 'flip-direction') {
+    collectImportEdits();
+    const line = state.importLines[Number(el.dataset.line)];
+    if (line) line.direction = line.direction === 'credit' ? 'debit' : 'credit';
+    render();
+    return;
+  }
+  if (act === 'review-next') { state.reviewIndex = (state.reviewIndex || 0) + 1; state.reviewChoice = null; state.reviewEditing = false; render(); return; }
+  if (act === 'review-prev') { state.reviewIndex = Math.max(0, (state.reviewIndex || 0) - 1); state.reviewChoice = null; state.reviewEditing = false; render(); return; }
+  if (act === 'edit-review') { if (state.reviewEditing) readReviewChoice(); state.reviewEditing = !state.reviewEditing; render(); return; }
+  if (act === 'confirm-review') { const row = currentReviewRow(); if (row) confirmReview(row, state.reviewEditing ? readReviewChoice() : (state.reviewChoice || {})).catch(err => toast(err.message || 'Could not save')); return; }
+  if (act === 'skip-review') { const row = currentReviewRow(); if (row) skipReview(row).catch(err => toast(err.message || 'Could not skip')); return; }
+  if (act === 'confirm-high') { confirmAllHigh().catch(err => toast(err.message || 'Could not confirm')); return; }
+  if (act === 'retry-pending') { const row = currentReviewRow(); if (row) retryPending(row).catch(err => toast(err.message || 'Could not retry')); return; }
 });
 
 document.body.addEventListener('input', event => {
@@ -1758,6 +2248,8 @@ document.body.addEventListener('change', event => {
   else if (id === 'f-type') state.filters.type = event.target.value;
   else if (id === 'f-account') state.filters.account = event.target.value;
   else if (id === 'insight-month') { state.month = event.target.value || state.month; render(); return; }
+  else if (id === 'import-account') { state.importAccount = event.target.value; return; }
+  else if (id === 'statement-file') { const file = event.target.files && event.target.files[0]; event.target.value = ''; handleStatementFile(file); return; }
   else {
     const form = event.target.closest('#expense-form');
     if (form && (event.target.name === 'currency' || event.target.name === 'date')) fillRate(form);
@@ -1777,6 +2269,7 @@ document.body.addEventListener('submit', event => {
   else if (form.id === 'category-add') addCategory(form).catch(err => toast(err.message || 'Could not add'));
   else if (form.id === 'rule-form') saveRule(form).catch(err => toast(err.message || 'Could not save'));
   else if (form.id === 'budget-form') saveBudget(form).catch(err => toast(err.message || 'Could not save'));
+  else if (form.id === 'accounts-form') saveAccounts(form).catch(err => toast(err.message || 'Could not save'));
 });
 
 document.addEventListener('keydown', event => {
@@ -1784,15 +2277,24 @@ document.addEventListener('keydown', event => {
 });
 
 let pullY = null;
+let reviewX = null;
 document.addEventListener('touchstart', event => {
-  if (state.screen !== 'app' || state.panel || window.scrollY > 8) { pullY = null; return; }
-  pullY = event.touches[0].clientY;
+  if (state.screen !== 'app' || state.panel || window.scrollY > 8) { pullY = null; }
+  else pullY = event.touches[0].clientY;
+  reviewX = event.target.closest('[data-review-card]') ? event.touches[0].clientX : null;
 }, { passive: true });
 document.addEventListener('touchend', event => {
-  if (pullY === null) return;
-  const dy = event.changedTouches[0].clientY - pullY;
-  pullY = null;
-  if (dy > 80) refresh(true);
+  if (pullY !== null) {
+    const dy = event.changedTouches[0].clientY - pullY;
+    pullY = null;
+    if (dy > 80) refresh(true);
+  }
+  if (reviewX !== null && state.panel === 'statement-review') {
+    const dx = event.changedTouches[0].clientX - reviewX;
+    reviewX = null;
+    if (dx <= -70) { state.reviewIndex = (state.reviewIndex || 0) + 1; state.reviewChoice = null; state.reviewEditing = false; render(); }
+    else if (dx >= 70) { state.reviewIndex = Math.max(0, (state.reviewIndex || 0) - 1); state.reviewChoice = null; state.reviewEditing = false; render(); }
+  } else reviewX = null;
 }, { passive: true });
 
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
@@ -1807,6 +2309,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').ca
 function boot() {
   consumeJoin();
   Auth.init().catch(() => {});
+  startPendingPoll();
   const id = sheetId();
   const cached = id ? loadCache(id) : null;
   if (cached) { state.data = cached; state.screen = 'app'; render(); }
