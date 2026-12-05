@@ -32,7 +32,7 @@ export const TABS = [
   {
     key: 'categories',
     name: 'Categories',
-    headers: ['name', 'emoji', 'kind']
+    headers: ['name', 'emoji', 'kind', 'archived']
   },
   {
     key: 'settings',
@@ -57,7 +57,8 @@ const NUM_FIELDS = {
 const BOOL_FIELDS = {
   expenses: new Set(['deleted']),
   settlements: new Set(['deleted']),
-  recurring: new Set(['active'])
+  recurring: new Set(['active']),
+  categories: new Set(['archived'])
 };
 
 export const SEED_CATEGORIES = [
@@ -354,7 +355,7 @@ function coerce(raw, key) {
   }
   if (key === 'categories') {
     const kind = String(raw.kind || '').trim().toLowerCase() === 'income' ? 'income' : 'expense';
-    return { name: str(raw.name), emoji: str(raw.emoji), kind };
+    return { name: str(raw.name), emoji: str(raw.emoji), kind, archived: parseBool(raw.archived) };
   }
   if (key === 'pending') {
     const directionRaw = String(raw.direction || '').trim().toLowerCase();
@@ -546,6 +547,51 @@ export function collectTags(expenses) {
 export function categoryKind(categories, name) {
   const found = (categories || []).find(c => c.name === name);
   return found && found.kind === 'income' ? 'income' : 'expense';
+}
+
+/** Blank names fail. A match that differs only by case is a duplicate, except when renaming that same category. */
+export function validateCategoryName(categories, name, exceptName) {
+  const trimmed = String(name || '').trim();
+  if (!trimmed) return { ok: false, error: 'Enter a category name.' };
+  const key = trimmed.toLowerCase();
+  const except = String(exceptName || '').trim().toLowerCase();
+  const taken = (categories || []).some(cat => String(cat.name || '').trim().toLowerCase() === key && String(cat.name || '').trim().toLowerCase() !== except);
+  if (taken) return { ok: false, error: 'That category already exists.' };
+  return { ok: true, name: trimmed };
+}
+
+/** Pickers hide archived categories. The one currently selected stays visible so an old expense can still be edited. */
+export function visibleCategories(categories, selected) {
+  const selectedKey = String(selected || '').trim().toLowerCase();
+  return (categories || []).filter(cat => {
+    if (!cat || !cat.name) return false;
+    if (!cat.archived) return true;
+    return selectedKey && String(cat.name).trim().toLowerCase() === selectedKey;
+  });
+}
+
+/**
+ * Rename keeps the category row and rewrites the name on expenses, budgets, recurring rules, and pending suggestions.
+ * Categories are keyed by name, so those rows must change with it.
+ */
+export function applyCategoryRename(book, oldName, newName, emoji) {
+  const check = validateCategoryName(book.categories, newName, oldName);
+  if (!check.ok) return check;
+  const name = check.name;
+  const icon = emoji === undefined || emoji === null ? null : String(emoji).trim();
+  return {
+    ok: true,
+    name,
+    categories: (book.categories || []).map(cat => cat.name === oldName ? { ...cat, name, emoji: icon || cat.emoji || '✨' } : { ...cat }),
+    expenses: (book.expenses || []).map(row => row.category === oldName ? { ...row, category: name } : { ...row }),
+    budgets: (book.budgets || []).map(row => row.category === oldName ? { ...row, category: name } : { ...row }),
+    recurring: (book.recurring || []).map(row => row.category === oldName ? { ...row, category: name } : { ...row }),
+    pending: (book.pending || []).map(row => row.suggested_category === oldName ? { ...row, suggested_category: name } : { ...row }),
+    changed: (book.expenses || []).filter(row => row.category === oldName).length
+      + (book.budgets || []).filter(row => row.category === oldName).length
+      + (book.recurring || []).filter(row => row.category === oldName).length
+      + (book.pending || []).filter(row => row.suggested_category === oldName).length
+  };
 }
 
 export function monthInsights(expenses, categories, month) {

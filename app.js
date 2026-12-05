@@ -328,7 +328,7 @@ async function createSpreadsheet(setup) {
   });
   const data = C.TABS.map(tab => {
     const rows = [tab.headers];
-    if (tab.key === 'categories') C.SEED_CATEGORIES.forEach(c => rows.push([c.name, c.emoji, c.kind]));
+    if (tab.key === 'categories') C.SEED_CATEGORIES.forEach(c => rows.push([c.name, c.emoji, c.kind, 'FALSE']));
     if (tab.key === 'settings') {
       rows.push(['name_a', setup.nameA], ['name_b', setup.nameB], ['base_currency', setup.currency], ['schema_version', String(C.SCHEMA_VERSION)], ['accounts', S.formatAccountList(S.DEFAULT_ACCOUNTS)]);
     }
@@ -951,7 +951,7 @@ function settingsHTML(book) {
         <button type="button" class="${me === 'A' ? 'on' : ''}" data-act="who" data-who="A">${esc(C.personName(book.settings, 'A'))}</button>
         <button type="button" class="${me === 'B' ? 'on' : ''}" data-act="who" data-who="B">${esc(C.personName(book.settings, 'B'))}</button>
       </div>
-      <p class="fine">Base currency ${esc(baseOf(book))}. Changing it does not recalculate older rows.</p>
+      <p class="fine">Base currency ${esc(baseOf(book))}. Changing it does not recalculate older rows. Categories can be added, renamed, or hidden.</p>
       <div class="stack">
         <button class="btn" data-act="edit-names">Names and currency</button>
         <button class="btn" data-act="edit-accounts">Statement accounts</button>
@@ -998,7 +998,7 @@ function expenseForm(book) {
   const d = state.draft || {};
   const base = baseOf(book);
   const names = { A: C.personName(book.settings, 'A'), B: C.personName(book.settings, 'B') };
-  const categories = book.categories.slice();
+  const categories = C.visibleCategories(book.categories, d.category);
   if (d.category && !categories.some(c => c.name === d.category)) categories.push({ name: d.category, emoji: '📦', kind: 'expense' });
   const tags = C.collectTags(book.expenses).slice(0, 16);
   const accounts = [...new Set([...C.ACCOUNT_SUGGESTIONS, ...book.expenses.map(e => e.account).filter(Boolean)])];
@@ -1015,7 +1015,9 @@ function expenseForm(book) {
       <label class="field"><span>Description</span><input name="description" value="${esc(d.description)}" required placeholder="What was it?"></label>
       <label class="field"><span>Date</span><input name="date" type="date" value="${esc(d.date || C.todayISO())}" required></label>
       <div class="label">Category</div>
-      <div class="chips">${categories.map(c => `<button type="button" data-act="cat" data-value="${esc(c.name)}" class="${c.name === d.category ? 'on' : ''}">${esc(c.emoji)} ${esc(c.name)}</button>`).join('')}</div>
+      <div class="chips">${categories.map(c => `<button type="button" data-act="cat" data-value="${esc(c.name)}" class="${c.name === d.category ? 'on' : ''}">${esc(c.emoji || '✨')} ${esc(c.name)}</button>`).join('')}
+        <button type="button" data-act="show-new-cat" data-target="expense">+ New category</button></div>
+      ${newCategoryBox('expense')}
       <label class="field"><span>Tags</span><input name="tags" value="${esc(d.tags)}" placeholder="weekly, kids" list="taglist" autocomplete="off"></label>
       <datalist id="taglist">${C.collectTags(book.expenses).map(t => `<option value="${esc(t)}"></option>`).join('')}</datalist>
       ${tags.length ? `<div class="chips">${tags.map(t => `<button type="button" class="tagchip" data-act="add-tag" data-value="${esc(t)}">${esc(t)}</button>`).join('')}</div>` : ''}
@@ -1090,13 +1092,29 @@ function namesForm(book) {
   </form>`);
 }
 
+function categoryOptions(book, selected) {
+  const list = C.visibleCategories(book.categories, selected);
+  if (selected && !list.some(cat => cat.name === selected)) list.push({ name: selected, emoji: '📦' });
+  return list.map(cat => `<option value="${esc(cat.name)}" ${cat.name === selected ? 'selected' : ''}>${esc((cat.emoji ? cat.emoji + ' ' : '') + cat.name)}</option>`).join('')
+    + '<option value="__new__">+ New category</option>';
+}
+
+function newCategoryBox(target) {
+  return `<div class="new-cat" data-new-cat="${esc(target)}" hidden>
+    <input class="emoji-input" name="newEmoji" value="✨" aria-label="Emoji" maxlength="8">
+    <input name="newName" placeholder="Category name" aria-label="New category name" maxlength="40">
+    <button type="button" class="btn" data-act="create-inline-cat" data-target="${esc(target)}">Add</button>
+  </div>`;
+}
+
 function categoriesPanel(book) {
-  const rows = book.categories.map(c => `<div class="cat-row">
+  const rows = book.categories.map(c => `<div class="cat-row ${c.archived ? 'archived' : ''}">
       <input class="emoji-input" data-emoji value="${esc(c.emoji)}" aria-label="Emoji">
       <input class="grow" data-name value="${esc(c.name)}" aria-label="Category name">
-      <button class="btn" type="button" data-act="save-cat" data-old="${esc(c.name)}">Save</button>
+      <button class="btn" type="button" data-act="save-cat" data-old="${esc(c.name)}">Rename</button>
+      <button class="btn" type="button" data-act="${c.archived ? 'unarchive-cat' : 'archive-cat'}" data-cat="${esc(c.name)}">${c.archived ? 'Unhide' : 'Hide'}</button>
     </div>`).join('');
-  return sheetWrap('Categories', `${rows}
+  return sheetWrap('Categories', `<p class="fine">Rename updates expenses, budgets, and recurring bills that use the old name. Hide takes a category off the pickers. The row stays, including when it is already in use.</p>${rows}
     <form id="category-add" style="margin-top:12px">
       <div class="cat-row"><input class="emoji-input" name="emoji" value="✨" aria-label="Emoji"><input class="grow" name="name" placeholder="New category" required></div>
       <label class="field"><span>Kind</span><select name="kind"><option value="expense">Expense</option><option value="income">Income</option></select></label>
@@ -1121,7 +1139,7 @@ function ruleForm(book, draft) {
   return `<form id="rule-form" data-type="${esc(draft.type || 'shared')}" data-owner="${esc(draft.owner || 'A')}" data-paid="${esc(draft.paid || 'A')}" data-split="${esc(draft.split || 'equal')}" data-id="${esc(draft.id || '')}">
     <label class="field"><span>Description</span><input name="description" value="${esc(draft.description || '')}" required></label>
     <div class="amount"><input name="amount" inputmode="decimal" value="${esc(draft.amount || '')}" aria-label="Amount" required><select name="currency">${C.CURRENCIES.map(c => `<option ${c === (draft.currency || baseOf(book)) ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
-    <label class="field"><span>Category</span><select name="category">${book.categories.map(c => `<option ${c.name === draft.category ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>
+    <label class="field"><span>Category</span><select name="category" data-cat-select="rule">${categoryOptions(book, draft.category)}</select>${newCategoryBox('rule')}</label>
     <label class="field"><span>Tags</span><input name="tags" value="${esc(draft.tags || '')}"></label>
     ${seg('type', draft.type || 'shared', [['shared', 'Shared'], ['personal', 'Personal']])}
     <div data-owner-row ${draft.type === 'personal' ? '' : 'hidden'}>${seg('owner', draft.owner || 'A', names)}</div>
@@ -1140,7 +1158,7 @@ function ruleForm(book, draft) {
 
 function budgetForm(book) {
   return sheetWrap('Budget', `<form id="budget-form">
-    <label class="field"><span>Category</span><select name="category">${book.categories.map(c => `<option>${esc(c.name)}</option>`).join('')}</select></label>
+    <label class="field"><span>Category</span><select name="category" data-cat-select="budget">${categoryOptions(book, '')}</select>${newCategoryBox('budget')}</label>
     <label class="field"><span>Applies to</span><select name="scope"><option value="shared">Shared</option><option value="A">${esc(C.personName(book.settings, 'A'))}</option><option value="B">${esc(C.personName(book.settings, 'B'))}</option><option value="all">Everyone</option></select></label>
     <label class="field"><span>Month</span><input name="month" type="month" value="${esc(state.month)}"><span class="fine">Leave the box below ticked to use this amount every month.</span></label>
     <label class="field"><input type="checkbox" name="every" checked> Every month</label>
@@ -1415,17 +1433,19 @@ async function saveNames(form) {
 }
 
 async function saveCategory(oldName, name, emoji) {
-  name = name.trim();
-  emoji = emoji.trim() || '📦';
-  if (!name) { toast('A category needs a name'); return; }
+  const check = C.validateCategoryName(state.data.categories, name, oldName);
+  if (!check.ok) { toast(check.error); return; }
+  name = check.name;
+  emoji = emoji.trim() || '✨';
   const book = state.data;
-  if (book.categories.some(c => c.name === name && c.name !== oldName)) { toast('That category already exists'); return; }
   if (state.preview) {
-    const cat = book.categories.find(c => c.name === oldName);
-    if (cat) { cat.name = name; cat.emoji = emoji; }
-    for (const row of book.expenses) if (row.category === oldName) row.category = name;
-    for (const row of book.budgets) if (row.category === oldName) row.category = name;
-    for (const row of book.recurring) if (row.category === oldName) row.category = name;
+    const next = C.applyCategoryRename(book, oldName, name, emoji);
+    book.categories = next.categories;
+    book.expenses = next.expenses;
+    book.budgets = next.budgets;
+    book.recurring = next.recurring;
+    book.pending = next.pending;
+    toast(next.changed ? `Renamed. Updated ${next.changed} rows.` : 'Renamed');
     render();
     return;
   }
@@ -1438,16 +1458,25 @@ async function saveCategory(oldName, name, emoji) {
   if (rowNum < 0) throw new Error('Category not found. Refresh and try again.');
   const updates = [{ range: a1('Categories', `A${rowNum}:${colLetter(header.length)}${rowNum}`), values: [C.mergeRow(catValues[rowNum - 1], header, { name, emoji }, 'categories')] }];
   if (name !== oldName) {
-    for (const tabName of ['Expenses', 'Budgets', 'Recurring']) {
-      const values = await readTab(id, tabName);
+    const tabs = [
+      ['Expenses', 'expenses', 'category'],
+      ['Budgets', 'budgets', 'category'],
+      ['Recurring', 'recurring', 'category'],
+      ['Pending', 'pending', 'suggested_category']
+    ];
+    for (const [tabName, key, field] of tabs) {
+      let values = [];
+      try { values = await readTab(id, tabName); } catch (err) {
+        if (/unable to parse range|not found/i.test(err.message || '')) continue;
+        throw err;
+      }
       const tabHeader = values[0] || [];
-      const idx = tabHeader.map(C.canonicalHeader).indexOf('category');
+      const idx = tabHeader.map(C.canonicalHeader).indexOf(field);
       if (idx < 0) continue;
-      const key = tabName === 'Expenses' ? 'expenses' : tabName === 'Budgets' ? 'budgets' : 'recurring';
       for (let i = 1; i < values.length; i++) {
         if (String((values[i] || [])[idx] ?? '') !== oldName) continue;
         const obj = C.rowToObject(values[i], tabHeader, key);
-        obj.category = name;
+        obj[field] = name;
         if (key === 'expenses') obj.updated_at = new Date().toISOString();
         updates.push({ range: a1(tabName, `A${i + 1}:${colLetter(tabHeader.length)}${i + 1}`), values: [C.mergeRow(values[i], tabHeader, obj, key)] });
       }
@@ -1463,24 +1492,86 @@ async function saveCategory(oldName, name, emoji) {
   render();
 }
 
+async function appendCategory(cat) {
+  const id = sheetId();
+  const values = await readTab(id, 'Categories');
+  const header = values[0] && values[0].length ? values[0] : C.tabByKey('categories').headers;
+  await appendRows(id, 'Categories', [C.objectToRow({ ...cat, archived: !!cat.archived }, header, 'categories')]);
+}
+
 async function addCategory(form) {
-  const name = form.name.value.trim();
-  const emoji = form.emoji.value.trim() || '✨';
-  const kind = form.kind.value === 'income' ? 'income' : 'expense';
-  if (!name) return;
-  if (state.data.categories.some(c => c.name === name)) { toast('That category already exists'); return; }
+  const check = C.validateCategoryName(state.data.categories, form.name.value);
+  if (!check.ok) { toast(check.error); return; }
+  const cat = { name: check.name, emoji: form.emoji.value.trim() || '✨', kind: form.kind.value === 'income' ? 'income' : 'expense', archived: false };
   if (state.preview) {
-    state.data.categories.push({ name, emoji, kind });
+    state.data.categories.push(cat);
     form.reset();
     render();
     return;
   }
-  const id = sheetId();
-  const values = await readTab(id, 'Categories');
-  const header = values[0] && values[0].length ? values[0] : C.tabByKey('categories').headers;
-  await appendRows(id, 'Categories', [C.objectToRow({ name, emoji, kind }, header, 'categories')]);
+  await appendCategory(cat);
   await refresh(false);
   state.panel = 'categories';
+  render();
+}
+
+async function createInlineCategory(target, box) {
+  const check = C.validateCategoryName(state.data.categories, box.querySelector('[name="newName"]').value);
+  if (!check.ok) { toast(check.error); return; }
+  const cat = { name: check.name, emoji: box.querySelector('[name="newEmoji"]').value.trim() || '✨', kind: 'expense', archived: false };
+  if (!state.preview) await appendCategory(cat);
+  state.data.categories.push(cat);
+  if (target === 'expense') {
+    const form = document.getElementById('expense-form');
+    const chips = form && form.querySelector('.chips');
+    if (chips) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.act = 'cat';
+      button.dataset.value = cat.name;
+      button.className = 'on';
+      button.textContent = `${cat.emoji} ${cat.name}`;
+      chips.querySelectorAll('[data-act="cat"]').forEach(item => item.classList.remove('on'));
+      chips.insertBefore(button, chips.querySelector('[data-act="show-new-cat"]'));
+      form.dataset.category = cat.name;
+      readDraft(form);
+    }
+  } else {
+    const sel = document.querySelector(`select[data-cat-select="${target}"]`);
+    if (sel) {
+      const option = new Option(`${cat.emoji} ${cat.name}`, cat.name, true, true);
+      const extra = [...sel.options].find(item => item.value === '__new__');
+      sel.add(option, extra || null);
+      sel.value = cat.name;
+    }
+    if (target === 'review') state.reviewChoice = { ...(state.reviewChoice || {}), category: cat.name };
+    if (target === 'rule' && state.draft) state.draft.category = cat.name;
+  }
+  box.hidden = true;
+  box.querySelector('[name="newName"]').value = '';
+  toast('Category added');
+}
+
+async function setCategoryArchived(name, archived) {
+  const book = state.data;
+  const used = (book.expenses || []).some(row => !row.deleted && row.category === name) || (book.budgets || []).some(row => row.category === name);
+  if (state.preview) {
+    const cat = book.categories.find(item => item.name === name);
+    if (cat) cat.archived = archived;
+    toast(archived ? (used ? 'Hidden from pickers. Existing expenses still use this name.' : 'Hidden from pickers.') : 'Category shown again');
+    render();
+    return;
+  }
+  const values = await readTab(sheetId(), 'Categories');
+  const header = values[0] && values[0].length ? values[0] : C.tabByKey('categories').headers;
+  const nameIdx = header.map(C.canonicalHeader).indexOf('name');
+  let rowNum = -1;
+  for (let i = 1; i < values.length; i++) if (String((values[i] || [])[nameIdx] ?? '') === name) rowNum = i + 1;
+  if (rowNum < 0) throw new Error('Category not found. Refresh and try again.');
+  await putRow(sheetId(), 'Categories', rowNum, C.mergeRow(values[rowNum - 1], header, { archived }, 'categories'));
+  const cat = book.categories.find(item => item.name === name);
+  if (cat) cat.archived = archived;
+  toast(archived ? (used ? 'Hidden from pickers. Existing expenses still use this name.' : 'Hidden from pickers.') : 'Category shown again');
   render();
 }
 
@@ -2072,7 +2163,7 @@ function reviewPanel(book) {
       ${attention ? '<p class="fine">This one needs a category before it can be confirmed.</p>' : ''}
       ${state.reviewEditing || row.status === 'error' && state.reviewEditing ? '' : ''}
       ${state.reviewEditing ? `<form id="review-edit">
-        <label class="field"><span>Category</span><select name="category"><option value="">Choose</option>${book.categories.map(item => `<option ${item.name === category ? 'selected' : ''}>${esc(item.name)}</option>`).join('')}</select></label>
+        <label class="field"><span>Category</span><select name="category" data-cat-select="review"><option value="">Choose</option>${categoryOptions(book, category)}</select>${newCategoryBox('review')}</label>
         <label class="field"><span>Payer</span><select name="payer">${names.map(name => `<option ${name === payer ? 'selected' : ''}>${esc(name)}</option>`).join('')}</select></label>
         <label class="field"><span>Split</span><select name="split">
           <option value="50/50" ${split === '50/50' ? 'selected' : ''}>50/50</option>
@@ -2198,6 +2289,20 @@ document.body.addEventListener('click', event => {
     saveCategory(el.dataset.old, row.querySelector('[data-name]').value, row.querySelector('[data-emoji]').value).catch(err => toast(err.message || 'Could not save'));
     return;
   }
+  if (act === 'archive-cat' || act === 'unarchive-cat') {
+    setCategoryArchived(el.dataset.cat, act === 'archive-cat').catch(err => toast(err.message || 'Could not update'));
+    return;
+  }
+  if (act === 'show-new-cat') {
+    const box = document.querySelector(`[data-new-cat="${el.dataset.target}"]`);
+    if (box) { box.hidden = false; const field = box.querySelector('[name="newName"]'); if (field) field.focus(); }
+    return;
+  }
+  if (act === 'create-inline-cat') {
+    const box = el.closest('[data-new-cat]');
+    if (box) createInlineCategory(el.dataset.target, box).catch(err => toast(err.message || 'Could not add'));
+    return;
+  }
   if (act === 'add-budget') { state.panel = 'budget'; render(); return; }
   if (act === 'delete-budget') { deleteBudget(el.dataset.id).catch(err => toast(err.message || 'Could not remove')); return; }
   if (act === 'go-insights') { state.view = 'insights'; render(); return; }
@@ -2233,6 +2338,10 @@ document.body.addEventListener('click', event => {
   if (act === 'retry-pending') { const row = currentReviewRow(); if (row) retryPending(row).catch(err => toast(err.message || 'Could not retry')); return; }
 });
 
+document.body.addEventListener('focusin', event => {
+  if (event.target.dataset && event.target.dataset.catSelect && event.target.value !== '__new__') event.target.dataset.prev = event.target.value;
+});
+
 document.body.addEventListener('input', event => {
   if (event.target.id === 'q') { state.filters.q = event.target.value; paintList(); return; }
   const form = event.target.closest('#expense-form');
@@ -2250,6 +2359,13 @@ document.body.addEventListener('change', event => {
   else if (id === 'insight-month') { state.month = event.target.value || state.month; render(); return; }
   else if (id === 'import-account') { state.importAccount = event.target.value; return; }
   else if (id === 'statement-file') { const file = event.target.files && event.target.files[0]; event.target.value = ''; handleStatementFile(file); return; }
+  else if (event.target.dataset && event.target.dataset.catSelect && event.target.value === '__new__') {
+    const target = event.target.dataset.catSelect;
+    event.target.value = event.target.dataset.prev || '';
+    const box = event.target.closest('form, .sheet') && event.target.closest('form, .sheet').querySelector(`[data-new-cat="${target}"]`);
+    if (box) { box.hidden = false; const field = box.querySelector('[name="newName"]'); if (field) field.focus(); }
+    return;
+  }
   else {
     const form = event.target.closest('#expense-form');
     if (form && (event.target.name === 'currency' || event.target.name === 'date')) fillRate(form);

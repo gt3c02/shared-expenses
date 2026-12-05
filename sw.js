@@ -1,5 +1,5 @@
 /* App-shell cache. Bump this version when you change HTML, CSS, or JS. */
-const CACHE = 'shared-expenses-v2';
+const CACHE = 'shared-expenses-v3';
 const SHELL = [
   './',
   './index.html',

@@ -24,7 +24,7 @@ HEADER recurring: id, description, amount, currency, category, tags, type, owner
 
 HEADER budgets: id, month, category, scope, amount_base
 
-HEADER categories: name, emoji, kind
+HEADER categories: name, emoji, kind, archived
 
 HEADER settings: key, value
 
@@ -124,9 +124,12 @@ Progress is spent ÷ budget for that month. Under 80% is green, 80% up to 100% i
 
 | Column | Meaning |
 | --- | --- |
-| name | Unique display name. |
-| emoji | A single emoji. |
+| name | Unique display name. Uniqueness ignores case: `coffee` and `Coffee` are the same category. |
+| emoji | Optional emoji. Blank is allowed. |
 | kind | `expense` or `income`. Income is left out of spend totals and the category donut. |
+| archived | `TRUE` or `FALSE`. `TRUE` hides the category from pickers. The row stays, and expenses that already use the name stay as they are. Blank means `FALSE`. |
+
+Categories are identified by `name`, not by an id. Renaming a category also rewrites `category` on Expenses, Budgets, and Recurring, and `suggested_category` on Pending. Archiving does not delete the row, including when expenses still use it.
 
 Seeded expense categories: Rent/Mortgage, Bills & Utilities, Council Tax, Groceries, Eating Out, Coffee, Transport, Travel, Shopping, Health & Fitness, Entertainment, Subscriptions, Gifts, Pets, Home, Personal Care, Other.
 
