@@ -106,6 +106,100 @@ export function roundRate(n) {
   return Math.round(x * 1e6) / 1e6;
 }
 
+/**
+ * Evaluate a money expression. Returns a non-negative number rounded to pence, or null.
+ * × and ÷ bind before + and −. Arithmetic is done in pence so 0.1+0.2 is 0.3.
+ * Does not use eval. A trailing operator, a second decimal point, a leading operator,
+ * divide-by-zero, or a negative result is null.
+ */
+export function evalAmountExpression(input) {
+  const src = String(input ?? '').replace(/\s+/g, '');
+  if (!src) return null;
+  const tokens = [];
+  let i = 0;
+  while (i < src.length) {
+    const ch = src[i];
+    if ((ch >= '0' && ch <= '9') || ch === '.') {
+      let j = i;
+      let dots = 0;
+      while (j < src.length && ((src[j] >= '0' && src[j] <= '9') || src[j] === '.')) {
+        if (src[j] === '.') dots += 1;
+        j += 1;
+      }
+      if (dots > 1) return null;
+      const lex = src.slice(i, j);
+      if (lex === '.' || lex.endsWith('.')) return null;
+      const pence = toPence(lex);
+      if (pence === null) return null;
+      tokens.push({ kind: 'n', v: pence });
+      i = j;
+      continue;
+    }
+    const op = ch === '+' ? '+' : (ch === '-' || ch === '−') ? '-' : (ch === '*' || ch === '×') ? '*' : (ch === '/' || ch === '÷') ? '/' : '';
+    if (!op) return null;
+    tokens.push({ kind: 'op', v: op });
+    i += 1;
+  }
+  if (!tokens.length || tokens[0].kind !== 'n' || tokens[tokens.length - 1].kind !== 'n') return null;
+  for (let k = 1; k < tokens.length; k++) if (tokens[k].kind === tokens[k - 1].kind) return null;
+  let pos = 0;
+  const parseFactor = () => {
+    if (pos >= tokens.length || tokens[pos].kind !== 'n') return null;
+    return tokens[pos++].v;
+  };
+  const parseTerm = () => {
+    let left = parseFactor();
+    if (left === null) return null;
+    while (pos < tokens.length && tokens[pos].kind === 'op' && (tokens[pos].v === '*' || tokens[pos].v === '/')) {
+      const op = tokens[pos++].v;
+      const right = parseFactor();
+      if (right === null) return null;
+      if (op === '*') {
+        const next = Math.round(left * right / 100);
+        if (!Number.isSafeInteger(next)) return null;
+        left = next;
+      } else {
+        if (right === 0) return null;
+        const next = Math.round(left * 100 / right);
+        if (!Number.isSafeInteger(next)) return null;
+        left = next;
+      }
+    }
+    return left;
+  };
+  const parseExpr = () => {
+    let left = parseTerm();
+    if (left === null) return null;
+    while (pos < tokens.length && tokens[pos].kind === 'op' && (tokens[pos].v === '+' || tokens[pos].v === '-')) {
+      const op = tokens[pos++].v;
+      const right = parseTerm();
+      if (right === null) return null;
+      left = op === '+' ? left + right : left - right;
+      if (!Number.isSafeInteger(left)) return null;
+    }
+    return left;
+  };
+  const pence = parseExpr();
+  if (pence === null || pos !== tokens.length || pence < 0) return null;
+  return pence / 100;
+}
+
+function toPence(lex) {
+  const parts = lex.split('.');
+  if (parts.length > 2) return null;
+  const whole = parts[0] === '' ? '0' : parts[0];
+  if (!/^\d+$/.test(whole)) return null;
+  const frac = parts[1] || '';
+  if (frac.length > 8) return null;
+  const w = Number(whole);
+  if (!Number.isSafeInteger(w)) return null;
+  const padded = (frac + '00').slice(0, 2);
+  const roundUp = frac.length > 2 && frac[2] >= '5';
+  let pence = w * 100 + Number(padded);
+  if (roundUp) pence += 1;
+  return Number.isSafeInteger(pence) ? pence : null;
+}
+
 export function toBase(amount, rate) {
   const a = Number(amount);
   const r = Number(rate);
@@ -542,6 +636,40 @@ export function collectTags(expenses) {
     }
   }
   return [...set].sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Description chips for one category. Most-used first; equal counts use the latest
+ * updated_at, then created_at, then date. Case-insensitive duplicates keep the newest spelling.
+ */
+export function descriptionSuggestions(expenses, category, limit = 8, prefix = '') {
+  const cap = Math.min(24, Math.max(0, Number(limit) || 0));
+  const wanted = String(category || '').trim().toLowerCase();
+  const lead = String(prefix || '').trim().toLowerCase();
+  if (!wanted || !cap) return [];
+  const groups = new Map();
+  for (const expense of expenses || []) {
+    if (!expense || expense.deleted) continue;
+    if (String(expense.category || '').trim().toLowerCase() !== wanted) continue;
+    const raw = String(expense.description || '').trim();
+    if (!raw) continue;
+    const key = raw.toLowerCase();
+    if (lead && !key.startsWith(lead)) continue;
+    const stamp = String(expense.updated_at || expense.created_at || expense.date || '');
+    const prev = groups.get(key);
+    if (!prev) groups.set(key, { display: raw, count: 1, latest: stamp });
+    else {
+      prev.count += 1;
+      if (stamp >= prev.latest) {
+        prev.latest = stamp;
+        prev.display = raw;
+      }
+    }
+  }
+  return [...groups.values()]
+    .sort((a, b) => b.count - a.count || b.latest.localeCompare(a.latest) || a.display.localeCompare(b.display))
+    .slice(0, cap)
+    .map(item => item.display);
 }
 
 export function categoryKind(categories, name) {
