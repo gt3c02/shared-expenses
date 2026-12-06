@@ -713,6 +713,7 @@ function pendingIds() {
 }
 
 function render() {
+  if (keypadState.input && !keypadState.input.isConnected) closeKeypad();
   destroyCharts();
   const root = document.getElementById('app');
   if (state.screen === 'signin') root.innerHTML = signInHTML();
@@ -1010,7 +1011,7 @@ function expenseForm(book) {
       ${newCategoryBox('expense')}`;
   return sheetWrap(state.editingId ? 'Edit expense' : 'Add expense', `<form id="expense-form" data-type="${esc(d.type || 'shared')}" data-owner="${esc(d.owner || 'A')}" data-paid="${esc(d.paid || 'A')}" data-split="${esc(d.split || 'equal')}" data-custom="${esc(d.custom || 'percent')}" data-category="${esc(d.category || '')}">
       <div class="amount">
-        <input name="amount" inputmode="decimal" placeholder="0.00" value="${esc(d.amount)}" aria-label="Amount" required autofocus>
+        <input name="amount" data-amount inputmode="none" readonly placeholder="0.00" value="${esc(d.amount)}" aria-label="Amount" required autofocus>
         <select name="currency" aria-label="Currency">${C.CURRENCIES.map(c => `<option ${c === (d.currency || base) ? 'selected' : ''}>${c}</option>`).join('')}</select>
       </div>
       <div data-fx ${fxHidden ? 'hidden' : ''}>
@@ -1039,7 +1040,7 @@ function expenseForm(book) {
         <div data-custom-row ${d.split === 'custom' && d.type !== 'personal' ? '' : 'hidden'}>
           ${seg('custom', d.custom || 'percent', [['percent', names.A + ' %'], ['amount', names.A + ' amount']])}
           <label class="field" data-pct-field ${d.custom === 'amount' ? 'hidden' : ''}><span>${esc(names.A)} percent</span><input name="sharePct" inputmode="decimal" value="${esc(d.sharePct || '50')}"></label>
-          <label class="field" data-amount-field ${d.custom === 'amount' ? '' : 'hidden'}><span>${esc(names.A)} share in ${esc(base)}</span><input name="shareAmount" inputmode="decimal" value="${esc(d.shareAmount || '')}"></label>
+          <label class="field" data-amount-field ${d.custom === 'amount' ? '' : 'hidden'}><span>${esc(names.A)} share in ${esc(base)}</span><input name="shareAmount" data-amount inputmode="none" readonly value="${esc(d.shareAmount || '')}" aria-label="Share amount"></label>
         </div>
       </div>
       <p class="split-preview" data-split-preview></p>
@@ -1068,7 +1069,7 @@ function settleForm(book) {
     <p class="lede" style="text-align:left">Record money one of you paid the other. This is in ${esc(base)}.</p>
     <div class="label">Who paid</div>
     ${seg('from', from, [['A', C.personName(book.settings, 'A')], ['B', C.personName(book.settings, 'B')]])}
-    <label class="field"><span>Amount</span><input name="amount" inputmode="decimal" value="${esc(amount)}" required></label>
+    <label class="field"><span>Amount</span><input name="amount" data-amount inputmode="none" readonly value="${esc(amount)}" aria-label="Settlement amount" required></label>
     <label class="field"><span>Date</span><input name="date" type="date" value="${esc(C.todayISO())}" required></label>
     <label class="field"><span>Note</span><input name="note" placeholder="Bank transfer"></label>
     <button class="primary" type="submit">Record settlement</button>
@@ -1162,7 +1163,7 @@ function ruleForm(book, draft) {
   const names = [['A', C.personName(book.settings, 'A')], ['B', C.personName(book.settings, 'B')]];
   return `<form id="rule-form" data-type="${esc(draft.type || 'shared')}" data-owner="${esc(draft.owner || 'A')}" data-paid="${esc(draft.paid || 'A')}" data-split="${esc(draft.split || 'equal')}" data-id="${esc(draft.id || '')}">
     <label class="field"><span>Description</span><input name="description" value="${esc(draft.description || '')}" required></label>
-    <div class="amount"><input name="amount" inputmode="decimal" value="${esc(draft.amount || '')}" aria-label="Amount" required><select name="currency">${C.CURRENCIES.map(c => `<option ${c === (draft.currency || baseOf(book)) ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
+    <div class="amount"><input name="amount" data-amount inputmode="none" readonly value="${esc(draft.amount || '')}" aria-label="Amount" required><select name="currency">${C.CURRENCIES.map(c => `<option ${c === (draft.currency || baseOf(book)) ? 'selected' : ''}>${c}</option>`).join('')}</select></div>
     <label class="field"><span>Category</span><select name="category" data-cat-select="rule">${categoryOptions(book, draft.category)}</select>${newCategoryBox('rule')}</label>
     <label class="field"><span>Tags</span><input name="tags" value="${esc(draft.tags || '')}"></label>
     ${seg('type', draft.type || 'shared', [['shared', 'Shared'], ['personal', 'Personal']])}
@@ -1186,7 +1187,7 @@ function budgetForm(book) {
     <label class="field"><span>Applies to</span><select name="scope"><option value="shared">Shared</option><option value="A">${esc(C.personName(book.settings, 'A'))}</option><option value="B">${esc(C.personName(book.settings, 'B'))}</option><option value="all">Everyone</option></select></label>
     <label class="field"><span>Month</span><input name="month" type="month" value="${esc(state.month)}"><span class="fine">Leave the box below ticked to use this amount every month.</span></label>
     <label class="field"><input type="checkbox" name="every" checked> Every month</label>
-    <label class="field"><span>Amount in ${esc(baseOf(book))}</span><input name="amount" inputmode="decimal" required></label>
+    <label class="field"><span>Amount in ${esc(baseOf(book))}</span><input name="amount" data-amount inputmode="none" readonly aria-label="Budget amount" required></label>
     <button class="primary" type="submit">Save budget</button>
   </form>`);
 }
@@ -2136,7 +2137,7 @@ function importPanel(book) {
   const skipped = state.importSkipped || [];
   const list = lines.map((line, index) => `<div class="import-line">
       <input name="description" data-line="${index}" value="${esc(line.description)}" aria-label="Description">
-      <input name="amount" data-line="${index}" inputmode="decimal" value="${esc(line.amount)}" aria-label="Amount">
+      <input name="amount" data-amount data-line="${index}" inputmode="none" readonly value="${esc(line.amount)}" aria-label="Amount">
       <button type="button" class="linkish" data-act="flip-direction" data-line="${index}">${line.direction === 'credit' ? 'In' : 'Out'}</button>
       <button type="button" class="linkish" data-act="drop-line" data-line="${index}">Delete</button>
     </div>`).join('');
@@ -2197,7 +2198,7 @@ function reviewPanel(book) {
         </select></label>
         <label class="field"><span>Custom split for ${esc(C.personName(book.settings, 'A'))}</span>
           <select name="customBy"><option value="percent" ${(choice.customBy || 'percent') === 'percent' ? 'selected' : ''}>Percent</option><option value="amount" ${choice.customBy === 'amount' ? 'selected' : ''}>Amount</option></select>
-          <input name="customValue" inputmode="decimal" value="${esc(choice.customValue || '')}" placeholder="50">
+          <input name="customValue" data-amount inputmode="none" readonly value="${esc(choice.customValue || '')}" placeholder="50" aria-label="Custom split value">
         </label>
         ${foreign ? `<label class="field"><span>Rate to ${esc(base)}</span><input name="fxRate" inputmode="decimal" value="${esc(choice.fxRate || '')}"></label>` : ''}
       </form>` : ''}
@@ -2428,7 +2429,29 @@ document.body.addEventListener('submit', event => {
 });
 
 document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && keypadState.input) { closeKeypad(); return; }
   if (event.key === 'Escape' && state.panel) { state.panel = null; state.draft = null; render(); }
+});
+
+document.addEventListener('pointerdown', event => {
+  const input = event.target.closest && event.target.closest('input[data-amount]');
+  if (!input || input.dataset.systemKey === '1') return;
+  event.preventDefault();
+  openKeypad(input);
+}, true);
+
+document.addEventListener('focusin', event => {
+  const input = event.target.closest && event.target.closest('input[data-amount]');
+  if (!input || input.dataset.systemKey === '1') return;
+  openKeypad(input);
+});
+
+document.addEventListener('focusout', event => {
+  const input = event.target.closest && event.target.closest('input[data-amount]');
+  if (!input || input.dataset.systemKey !== '1') return;
+  input.dataset.systemKey = '';
+  input.readOnly = true;
+  input.inputMode = 'none';
 });
 
 let pullY = null;
@@ -2460,6 +2483,123 @@ window.addEventListener('online', () => { state.offline = false; if (state.scree
 window.addEventListener('offline', () => { state.offline = true; if (state.panel) toast('You are offline'); else render(); });
 
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {});
+
+const keypadState = { input: null, expr: '', invalid: false };
+
+function ensureKeypad() {
+  if (document.getElementById('amount-keypad')) return;
+  const root = document.createElement('div');
+  root.id = 'amount-keypad';
+  root.className = 'keypad';
+  root.hidden = true;
+  root.innerHTML = `<button type="button" class="keypad-backdrop" data-key="dismiss" aria-label="Dismiss keypad"></button>
+    <div class="keypad-sheet" role="group" aria-label="Amount keypad">
+      <div class="keypad-top">
+        <div class="keypad-display" id="keypad-display" aria-live="polite">0</div>
+        <button type="button" class="keypad-key keypad-ghost" data-key="dismiss" aria-label="Close keypad">✕</button>
+      </div>
+      <p class="keypad-hint" id="keypad-hint"></p>
+      <div class="keypad-grid">
+        ${['7','8','9','÷','4','5','6','×','1','2','3','−','0','.','⌫','+'].map(key => {
+          const label = key === '⌫' ? 'Backspace' : key === '÷' ? 'Divide' : key === '×' ? 'Multiply' : key === '−' ? 'Minus' : key === '+' ? 'Plus' : key;
+          return `<button type="button" class="keypad-key" data-key="${key}" aria-label="${label}">${key}</button>`;
+        }).join('')}
+        <button type="button" class="keypad-key" data-key="AC" aria-label="Clear">AC</button>
+        <button type="button" class="keypad-key keypad-ghost" data-key="keyboard" aria-label="Use the system keyboard">⌨</button>
+        <button type="button" class="keypad-key keypad-enter" data-key="enter" aria-label="Enter">Enter</button>
+      </div>
+    </div>`;
+  document.body.appendChild(root);
+  root.addEventListener('click', event => {
+    const button = event.target.closest('[data-key]');
+    if (!button) return;
+    onKeypadKey(button.dataset.key);
+  });
+}
+
+function keypadCurrentNumber(expr) {
+  const match = String(expr).match(/(?:^|[+−×÷])([^+\-−×÷]*)$/);
+  return match ? match[1] : '';
+}
+
+function paintKeypad() {
+  const display = document.getElementById('keypad-display');
+  const hint = document.getElementById('keypad-hint');
+  const sheet = document.querySelector('#amount-keypad .keypad-sheet');
+  if (!display) return;
+  display.textContent = keypadState.expr || '0';
+  display.classList.toggle('empty', !keypadState.expr);
+  if (hint) hint.textContent = keypadState.invalid ? 'That expression is not a valid amount.' : '';
+  if (sheet) sheet.classList.toggle('invalid', keypadState.invalid);
+}
+
+function openKeypad(input) {
+  if (!input || input.dataset.systemKey === '1') return;
+  ensureKeypad();
+  keypadState.input = input;
+  keypadState.expr = String(input.value || '').trim();
+  keypadState.invalid = false;
+  document.querySelectorAll('input[data-amount].keypad-target').forEach(el => el.classList.remove('keypad-target'));
+  input.classList.add('keypad-target');
+  input.readOnly = true;
+  input.inputMode = 'none';
+  const panel = document.getElementById('amount-keypad');
+  panel.hidden = false;
+  paintKeypad();
+  input.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
+function closeKeypad() {
+  const panel = document.getElementById('amount-keypad');
+  if (panel) panel.hidden = true;
+  if (keypadState.input) keypadState.input.classList.remove('keypad-target');
+  keypadState.input = null;
+  keypadState.invalid = false;
+}
+
+function writeKeypadResult(value) {
+  const input = keypadState.input;
+  if (!input) return;
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+function onKeypadKey(key) {
+  if (key === 'dismiss') { closeKeypad(); return; }
+  const input = keypadState.input;
+  if (!input || !input.isConnected) { closeKeypad(); return; }
+  if (key === 'keyboard') {
+    input.dataset.systemKey = '1';
+    input.readOnly = false;
+    input.inputMode = 'decimal';
+    closeKeypad();
+    input.focus();
+    return;
+  }
+  if (key === 'AC') { keypadState.expr = ''; keypadState.invalid = false; paintKeypad(); return; }
+  if (key === '⌫') { keypadState.expr = keypadState.expr.slice(0, -1); keypadState.invalid = false; paintKeypad(); return; }
+  if (key === 'enter') {
+    const result = C.evalAmountExpression(keypadState.expr);
+    if (result === null) { keypadState.invalid = true; paintKeypad(); return; }
+    writeKeypadResult(result.toFixed(2));
+    closeKeypad();
+    return;
+  }
+  const expr = keypadState.expr;
+  const op = key === '÷' || key === '×' || key === '−' || key === '+';
+  if (op) {
+    if (!expr || /[+−×÷]$/.test(expr) || keypadCurrentNumber(expr).endsWith('.')) return;
+    keypadState.expr += key;
+  } else if (key === '.') {
+    if (keypadCurrentNumber(expr).includes('.')) return;
+    keypadState.expr += expr && !/[+−×÷]$/.test(expr) ? '.' : '0.';
+  } else {
+    keypadState.expr += key;
+  }
+  keypadState.invalid = false;
+  paintKeypad();
+}
 
 function boot() {
   consumeJoin();

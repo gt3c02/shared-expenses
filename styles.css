@@ -248,6 +248,33 @@ canvas { width: 100% !important; max-height: 260px; }
 .linkbox {
   word-break: break-all; background: var(--bg2); border-radius: 12px; padding: 10px 12px; font-size: 13px;
 }
+input[data-amount] { caret-color: transparent; scroll-margin-top: 16px; scroll-margin-bottom: 380px; }
+input[data-amount].keypad-target { outline: 2px solid var(--accent); outline-offset: 1px; }
+.keypad { position: fixed; inset: 0; z-index: 70; }
+.keypad[hidden] { display: none; }
+.keypad-backdrop { position: absolute; inset: 0; border: 0; background: transparent; }
+.keypad-sheet {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 1; background: var(--card);
+  border-top: 1px solid var(--line); box-shadow: var(--shadow);
+  padding: 10px 12px calc(12px + var(--safe-b));
+}
+.keypad-sheet.invalid .keypad-display { color: var(--bad); }
+.keypad-top { display: flex; gap: 8px; align-items: center; }
+.keypad-display {
+  flex: 1; min-height: 48px; border-radius: 14px; background: var(--bg);
+  display: flex; align-items: center; justify-content: flex-end;
+  padding: 8px 14px; font-size: 28px; font-weight: 800; letter-spacing: -0.03em;
+  overflow: hidden;
+}
+.keypad-display.empty { color: var(--ink3); }
+.keypad-hint { min-height: 1.2em; margin: 4px 2px 8px; color: var(--bad); font-size: 13px; font-weight: 700; }
+.keypad-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.keypad-key {
+  min-height: 52px; border: 0; border-radius: 14px; background: var(--bg2);
+  font-size: 22px; font-weight: 800; color: var(--ink);
+}
+.keypad-key.keypad-ghost { background: var(--soft); color: var(--accent); font-size: 18px; }
+.keypad-enter { grid-column: span 2; background: var(--accent); color: var(--accent-ink); font-size: 18px; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
