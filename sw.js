@@ -1,5 +1,5 @@
 /* App-shell cache. Bump this version when you change HTML, CSS, or JS. */
-const CACHE = 'shared-expenses-v4';
+const CACHE = 'shared-expenses-v5';
 const SHELL = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const SHELL = [
   './statement.js',
   './app.js',
   './manifest.json',
+  './favicon-32.png',
   './icon-192.png',
   './icon-512.png',
   './apple-touch-icon.png'
